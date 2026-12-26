@@ -1,0 +1,288 @@
+\documentclass[12pt,a4paper]{report}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[french]{babel}
+\usepackage{lmodern}
+\usepackage{geometry}
+\geometry{margin=2.5cm}
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric}
+\usepackage{listings}
+\usepackage{fancyhdr}
+\usepackage{enumitem}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!45!black,
+  urlcolor=blue!55!black,
+  pdftitle={Plateforme Big Data de détection de fraude à l'assurance},
+  pdfauthor={Mohamed Mekkaoui, Oussama Mennoun, Rayane Ait Ali}
+}
+
+\pagestyle{fancy}
+\fancyhf{}
+\lhead{Détection de fraude à l'assurance}
+\rhead{Rapport de projet}
+\cfoot{\thepage}
+\setlength{\headheight}{15pt}
+
+\lstset{
+  basicstyle=\ttfamily\small,
+  breaklines=true,
+  frame=single,
+  backgroundcolor=\color{gray!7},
+  showstringspaces=false,
+  columns=fullflexible
+}
+
+\newcommand{\screenshotplaceholder}[2]{%
+  \begin{figure}[htbp]
+    \centering
+    \fbox{\begin{minipage}[c][5.5cm][c]{0.88\textwidth}
+      \centering
+      \Large Capture d'écran à insérer\\[0.5cm]
+      \normalsize #1
+    \end{minipage}}
+    \caption{#2}
+  \end{figure}
+}
+
+\begin{document}
+
+\begin{titlepage}
+  \centering
+  {\Large Projet Big Data}\\[1.2cm]
+  {\large Rapport de projet Big Data}\\[1.0cm]
+  {\huge\bfseries Plateforme de détection de fraude à l'assurance\\[0.3cm]
+  avec Kafka, Spark, Delta Lake et Silo\par}
+  \vfill
+  \begin{tabular}{rl}
+    Réalisé par : & Mohamed Mekkaoui \\
+                  & Oussama Mennoun \\
+                  & Rayane Ait Ali \\
+    Année universitaire : & 2026--2027 \\
+  \end{tabular}
+  \vfill
+\end{titlepage}
+
+\pagenumbering{roman}
+\chapter*{Résumé}
+Ce projet met en place un prototype de plateforme Big Data pour analyser des déclarations de sinistres automobiles et aider à prioriser leur vérification. Les événements de sinistres sont publiés dans Apache Kafka, traités par Spark Structured Streaming et organisés dans un Lakehouse Delta selon les couches Bronze, Silver et Gold. Le stockage objet Silo expose une API compatible S3 et héberge les tables Delta ainsi que le modèle Spark MLlib. Un tableau de bord Streamlit lit les tables Gold et présente des agrégats et des scores de risque.
+
+Un Random Forest est entraîné sur un jeu synthétique de 20\,000 sinistres étiquetés. Sur un jeu de test de 3\,864 lignes, l'AUC ROC mesurée est de 0,619. Avec le seuil binaire standard de 50\,\%, le modèle ne prédit aucun positif : précision, rappel et F1 sont donc nuls. Ces résultats montrent que le modèle actuel est un prototype pédagogique et ne doit pas être utilisé pour prendre une décision réelle de fraude.
+
+\medskip
+\noindent\textbf{Mots-clés :} Big Data, Kafka, Spark, Delta Lake, S3, Silo, MLlib, détection de fraude, Streamlit.
+
+\chapter*{Abstract}
+This project implements a Big Data prototype for analysing motor insurance claims and prioritising manual review. Claim events are published to Apache Kafka, processed with Spark Structured Streaming, and stored in a Delta Lake Bronze/Silver/Gold layout on Silo, an S3-compatible object store. A Spark MLlib Random Forest is trained on synthetic labelled claims, and a Streamlit dashboard displays Gold aggregates and risk scores.
+
+The model was trained on 20,000 synthetic claims and evaluated on 3,864 holdout examples. Its ROC AUC is 0.619. At the default 50\% binary decision threshold, it predicts no positive cases, resulting in zero precision, recall, and F1. The model is therefore an educational prototype rather than a production fraud detector.
+
+\tableofcontents
+\listoftables
+\listoffigures
+\clearpage
+\pagenumbering{arabic}
+
+\chapter{Introduction}
+\section{Contexte}
+Les assureurs reçoivent des déclarations de sinistres sous des formats et à des rythmes variés. Une architecture de traitement de données peut centraliser ces événements, contrôler leur qualité, produire des indicateurs et fournir des signaux de risque aux analystes.
+
+\section{Problématique}
+Comment construire un pipeline capable d'ingérer des sinistres, de les valider, de conserver leur historique dans un stockage objet et de produire des indicateurs ainsi qu'un score de risque consultable ?
+
+\section{Objectifs}
+\begin{itemize}[leftmargin=*]
+  \item générer des données synthétiques et les publier dans Kafka ;
+  \item traiter les événements avec Spark Structured Streaming ;
+  \item organiser les données en couches Bronze, Silver et Gold au format Delta ;
+  \item entraîner un premier classifieur supervisé avec Spark MLlib ;
+  \item exposer les agrégats et scores au moyen d'un dashboard ;
+  \item mesurer le modèle et documenter honnêtement ses limites.
+\end{itemize}
+
+\section{Périmètre et statut}
+Le périmètre réalisé est un prototype local sous Windows. Kafka, Spark, Delta Lake et Silo sont utilisés pour le chemin de données décrit dans ce rapport. Le dashboard livré est une application Streamlit qui lit les tables Delta Gold. Des composants évoqués dans l'architecture initiale, comme Airflow, MLflow, Superset et Grafana, ne sont pas intégrés au flux démontré ici.
+
+\chapter{Architecture et technologies}
+\section{Architecture logique}
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[
+  box/.style={draw,rounded corners,align=center,minimum width=2.4cm,minimum height=1cm,fill=blue!5},
+  arr/.style={-{Latex[length=2.5mm]},thick}, node distance=0.65cm and 0.55cm
+]
+\node[box] (src) {Générateur\\CSV synthétique};
+\node[box,right=of src] (kafka) {Apache Kafka\\topic claims};
+\node[box,right=of kafka] (spark) {Spark\\Structured Streaming};
+\node[box,right=of spark] (bronze) {Bronze\\Delta};
+\node[box,below=of bronze] (silver) {Silver\\validation};
+\node[box,left=of silver] (gold) {Gold\\agrégats et scores};
+\node[box,left=of gold] (dash) {Streamlit\\dashboard};
+\node[box,below=of silver] (silo) {Silo\\API compatible S3};
+\draw[arr] (src)--(kafka);
+\draw[arr] (kafka)--(spark);
+\draw[arr] (spark)--(bronze);
+\draw[arr] (bronze)--(silver);
+\draw[arr] (silver)--(gold);
+\draw[arr] (gold)--(dash);
+\draw[arr] (silo)--(bronze);
+\draw[arr] (silo)--(silver);
+\draw[arr] (silo)--(gold);
+\end{tikzpicture}
+\caption{Chaîne logique du prototype. Les tables Delta des couches Bronze, Silver et Gold sont stockées dans Silo.}
+\end{figure}
+
+\section{Technologies}
+\begin{table}[htbp]
+\centering
+\begin{tabularx}{\textwidth}{>{\bfseries}p{3cm}X}
+\toprule
+Composant & Rôle dans le prototype \\
+\midrule
+Apache Kafka & Transport des événements de sinistres dans le topic `insurance-claims`. \\
+Apache Spark 4.0.1 & Ingestion en continu, validation, agrégation et entraînement MLlib. \\
+Delta Lake 4.0.1 & Tables transactionnelles en format Delta. \\
+Silo & Stockage objet S3-compatible, exposé localement sur le port 9000; console sur 9001. \\
+Hadoop S3A 3.4.1 & Connecteur Spark vers le stockage compatible S3. \\
+Streamlit et delta-rs & Interface locale qui lit les tables Gold dans Silo. \\
+JDK 17 & Environnement Java utilisé pour exécuter Spark sous Windows. \\
+\bottomrule
+\end{tabularx}
+\caption{Technologies principales et responsabilités.}
+\end{table}
+
+\section{Organisation Medallion}
+\begin{description}[leftmargin=3cm,style=nextline]
+  \item[Bronze] Événements JSON bruts accompagnés de métadonnées Kafka.
+  \item[Silver] Enregistrements typés et contrôlés; les événements rejetés sont conservés séparément avec leurs motifs.
+  \item[Gold] Agrégats analytiques et table des scores par déclaration, prêts à être consultés par le dashboard.
+\end{description}
+
+\chapter{Réalisation du pipeline}
+\section{Génération et ingestion}
+Un générateur déterministe produit un fichier CSV synthétique comprenant les attributs d'un sinistre et un label `fraud_label`. Le producteur Kafka transforme les lignes en événements JSON. Spark Structured Streaming consomme le topic et écrit les événements dans Bronze au format Delta. Les checkpoints des flux sont conservés localement pour permettre la reprise.
+
+\section{Validation Silver}
+Le job Bronze vers Silver applique un schéma explicite, convertit les dates et nombres, puis vérifie notamment : présence des champs, cohérence des dates et délais, montants positifs et sous le plafond, plages d'âge et de compteurs, disponibilité du rapport et heure valide. Les lignes valides rejoignent Silver; les autres sont écrites dans `claims_rejected` avec leurs motifs.
+
+Le label synthétique `fraud_label` n'est pas transporté dans les événements Silver. Cela évite de l'utiliser par inadvertance comme variable d'entrée lors du scoring.
+
+\section{Agrégats Gold et stockage Silo}
+Le job Silver vers Gold calcule les volumes et montants par mois, par type d'incident et par couple région/formule de contrat. La migration initiale a copié six tables Delta déjà produites vers `s3a://insurance-fraud-data`. Les jobs Spark utilisent le connecteur Hadoop S3A et les checkpoints de streaming demeurent sur le poste local.
+
+\screenshotplaceholder{Insérer une capture de la console Silo où l'on distingue les dossiers Bronze, Silver et Gold du bucket `insurance-fraud-data`.}{Contenu du bucket Silo après la migration des tables Delta.}
+
+\section{Dashboard}
+L'application Streamlit lit les tables Gold et affiche le nombre de déclarations, les montants, les répartitions par mois et type ainsi que les résultats par région et formule. La table de risque détaille le score estimé, la classe faible/moyen/élevé et la prédiction binaire. Les lectures Delta côté Python utilisent delta-rs.
+
+\screenshotplaceholder{Insérer une capture du haut du dashboard : indicateurs principaux et graphiques.}{Vue générale du dashboard Streamlit.}
+
+\screenshotplaceholder{Insérer une capture de la table des scores et des indicateurs de qualité du modèle.}{Scores de risque et mesures d'évaluation affichés dans le dashboard.}
+
+\chapter{Modèle de risque}
+\section{Données d'apprentissage}
+Le modèle est entraîné sur \texttt{data/raw/claims.csv}, qui contient 20\,000 exemples synthétiques générés avec un label binaire. La partition aléatoire est de 80\,\% pour l'apprentissage et 20\,\% pour le test : 16\,136 exemples d'apprentissage et 3\,864 exemples de test. La proportion de positifs dans le jeu de test est de 9,81\,\%.
+
+\section{Variables et algorithme}
+Le classifieur est un Random Forest de Spark MLlib. Les variables explicatives incluent des informations de sinistre, l'ancienneté de la police, le nombre de sinistres antérieurs, le délai de déclaration, la présence d'un rapport de police, le nombre de témoins et des catégories telles que le type d'incident, de véhicule, de contrat, la région et le canal de déclaration. Le label `fraud_label` est utilisé comme cible, jamais comme variable explicative. `approved_amount` est également exclu.
+
+Les catégories textuelles sont encodées avec StringIndexer et OneHotEncoder, puis assemblées avec les variables numériques. Le modèle et les tables de scores sont écrits dans Silo.
+
+\section{Score et interprétation}
+Le modèle produit une probabilité estimée pour la classe positive. Le score affiché est cette valeur multipliée par 100. Les bandes visuelles utilisées dans le dashboard sont : faible sous 10\,\%, moyen de 10\,\% à moins de 30\,\%, élevé à partir de 30\,\%. Elles servent à organiser une revue humaine et ne sont pas des seuils métier calibrés.
+
+La prédiction binaire du Random Forest conserve son seuil standard de 50\,\%. Cette décision binaire est distincte des bandes de triage. Dans l'évaluation mesurée, aucun exemple de test n'est déclaré positif à ce seuil.
+
+\chapter{Résultats}
+\section{Résultats du pipeline}
+Le jeu d'entraînement contient 20\,000 lignes. Le lot présent dans Silver et Gold au moment de la vérification contient cinq déclarations; les tables d'agrégats et de scores ont été lues depuis Silo. Pour ce petit lot, trois déclarations sont dans la bande moyenne et deux dans la bande faible; aucune n'est prédite positive au seuil binaire de 50\,\%.
+
+\section{Évaluation du classifieur}
+\begin{table}[htbp]
+\centering
+\begin{tabular}{lr}
+\toprule
+Mesure & Résultat \\
+\midrule
+Exemples d'apprentissage & 16\,136 \\
+Exemples de test & 3\,864 \\
+Prévalence positive sur le test & 9,81\,\% \\
+AUC ROC & 0,6191 \\
+Précision au seuil 50\,\% & 0,0000 \\
+Rappel au seuil 50\,\% & 0,0000 \\
+F1 au seuil 50\,\% & 0,0000 \\
+Taux de prédictions positives au seuil 50\,\% & 0,00\,\% \\
+\bottomrule
+\end{tabular}
+\caption{Mesures calculées sur la partition de test synthétique.}
+\end{table}
+
+L'AUC ROC de 0,6191 indique un pouvoir de classement limité sur ce jeu de test. À la frontière binaire par défaut, le modèle prédit uniquement la classe négative, ce qui explique la précision, le rappel et le F1 nuls. Les scores de risque observés dans le lot de cinq exemples s'étendent de 6,5\,\% à 13,8\,\%.
+
+\section{Lecture des résultats}
+Ces indicateurs ne démontrent pas que le modèle détecte efficacement la fraude. Le score peut être affiché comme signal expérimental et les déclarations peuvent être examinées par un analyste, mais le résultat n'a pas de valeur de décision validée.
+
+\chapter{Limites et perspectives}
+\section{Limites}
+\begin{itemize}[leftmargin=*]
+  \item Les étiquettes sont synthétiques et suivent les règles du générateur; elles ne représentent pas des enquêtes ou décisions réelles.
+  \item L'AUC reste modeste et le modèle ne produit aucun positif au seuil de 50\,\%.
+  \item L'échantillon actuellement affiché dans le dashboard ne contient que cinq sinistres; il ne permet pas d'évaluer l'utilité métier.
+  \item Les probabilités de Random Forest ne sont pas automatiquement des probabilités calibrées.
+  \item Les bandes de score sont exploratoires; aucun seuil n'a été validé par une équipe métier.
+  \item L'environnement local et les identifiants de développement ne constituent pas un déploiement sécurisé en production.
+\end{itemize}
+
+\section{Améliorations possibles}
+\begin{itemize}[leftmargin=*]
+  \item obtenir des labels réels validés, avec gouvernance et protection des données ;
+  \item comparer plusieurs modèles et stratégies de pondération des classes ;
+  \item régler les seuils sur un jeu de validation séparé et mesurer les coûts des faux positifs et faux négatifs ;
+  \item calibrer les probabilités et ajouter une validation croisée temporelle ;
+  \item suivre dérive, qualité, précision et rappel avec des données réelles ;
+  \item automatiser les étapes avec Airflow et suivre les expériences dans MLflow ;
+  \item renforcer la gestion des secrets, l'observabilité et les tests de reprise des flux.
+\end{itemize}
+
+\chapter{Conclusion}
+Le projet a permis de réaliser un prototype de bout en bout reliant production d'événements, Kafka, Spark Structured Streaming, Delta Lake, stockage Silo, apprentissage MLlib et dashboard Streamlit. Les transformations Bronze, Silver et Gold structurent le traitement et rendent les données consultables.
+
+L'expérimentation ML a aussi révélé ses limites : AUC ROC de 0,6191 et aucun positif prédit à 50\,\% sur le test. Cette transparence est essentielle pour présenter correctement le travail. La suite prioritaire est d'obtenir des données étiquetées représentatives, de définir un protocole d'évaluation robuste avec les experts et de valider toute règle de triage avant un usage métier.
+
+\appendix
+\chapter{Commandes principales}
+Depuis PowerShell à la racine du projet, les étapes exécutées sont :
+\begin{lstlisting}[language=bash]
+python -m pip install -r requirements-spark.txt
+python -m pip install -r requirements-dashboard.txt
+python -m kafka.producers.claims_producer --limit 5 --delay 0
+.\scripts\run_spark_step.ps1 -Step bronze
+.\scripts\run_spark_step.ps1 -Step silver
+.\scripts\run_spark_step.ps1 -Step migrate
+.\scripts\run_spark_step.ps1 -Step train-model
+.\scripts\run_spark_step.ps1 -Step gold
+.\scripts\run_dashboard.ps1
+\end{lstlisting}
+
+\chapter{Sources internes du projet}
+Les éléments techniques de ce rapport sont fondés sur le dépôt du projet, en particulier :
+\begin{itemize}[leftmargin=*]
+  \item \texttt{README.md} ;
+  \item \texttt{docs/spark\_streaming\_documentation.md} ;
+  \item \texttt{docs/bronze\_to\_silver\_documentation.md} ;
+  \item \texttt{docs/silver\_to\_gold\_documentation.md} ;
+  \item \texttt{docs/silo\_lakehouse.md} et \texttt{docs/dashboard\_silo.md} ;
+  \item \texttt{scripts/generate\_claims.py}, \texttt{spark/ml/fraud\_model.py}, \texttt{spark/batch/silver\_to\_gold.py} et \texttt{dashboard/app.py}.
+\end{itemize}
+
+\end{document}
