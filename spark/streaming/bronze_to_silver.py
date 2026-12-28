@@ -53,35 +53,73 @@ def _event_schema():
     ])
 
 
+def _debezium_schema():
+    """Describe the schema-less JSON envelope emitted by the Debezium connector."""
+    from pyspark.sql.types import LongType, StringType, StructField, StructType
+    claim_schema = _event_schema().fields[-1].dataType
+    return StructType([
+        StructField("before", claim_schema),
+        StructField("after", claim_schema),
+        StructField("op", StringType()),
+        StructField("ts_ms", LongType()),
+    ])
+
+
 def split_bronze_records(bronze_df):
     """Return (valid claims, rejected raw records) using explicit types and business checks."""
     from pyspark.sql import functions as F
 
-    parsed = bronze_df.withColumn("_event", F.from_json(F.col("raw_json"), _event_schema()))
+    parsed = (
+        bronze_df
+        .withColumn("_event", F.from_json(F.col("raw_json"), _event_schema()))
+        .withColumn("_cdc", F.from_json(F.col("raw_json"), _debezium_schema()))
+        .withColumn("_claim", F.coalesce(F.col("_event.claim"), F.col("_cdc.after")))
+        .withColumn(
+            "_cdc_operation",
+            F.when(F.col("_cdc.op").isNotNull(), F.col("_cdc.op"))
+             .when(F.col("_event.event_type") == "CLAIM_CREATED", "c")
+             .otherwise("c"),
+        )
+    )
+    event_timestamp = F.coalesce(
+        F.to_timestamp(F.col("_event.event_timestamp")),
+        F.to_timestamp(F.from_unixtime(F.col("_cdc.ts_ms") / F.lit(1000.0))),
+        F.col("kafka_timestamp"),
+    )
+    event_type = (
+        F.when(F.col("_event.event_type").isNotNull(), F.col("_event.event_type"))
+         .when(F.col("_cdc.op") == "u", "CLAIM_UPDATED")
+         .when(F.col("_cdc.op") == "d", "CLAIM_DELETED")
+         .otherwise("CLAIM_CREATED")
+    )
     columns = [
-        F.col("_event.event_id").alias("event_id"),
-        F.col("_event.event_type").alias("event_type"),
-        F.to_timestamp(F.col("_event.event_timestamp")).alias("event_timestamp"),
-        F.col("_event.claim.claim_id").alias("claim_id"),
-        F.col("_event.claim.customer_id").alias("customer_id"),
-        F.col("_event.claim.policy_id").alias("policy_id"),
-        F.to_date(F.col("_event.claim.incident_date")).alias("incident_date"),
-        F.to_date(F.col("_event.claim.claim_date")).alias("claim_date"),
-        F.col("_event.claim.incident_type").alias("incident_type"),
-        F.col("_event.claim.claim_amount").alias("claim_amount"),
-        F.col("_event.claim.vehicle_age").alias("vehicle_age"),
-        F.col("_event.claim.vehicle_type").alias("vehicle_type"),
-        F.col("_event.claim.region").alias("region"),
-        F.col("_event.claim.policy_type").alias("policy_type"),
-        F.col("_event.claim.coverage_amount").alias("coverage_amount"),
-        F.col("_event.claim.previous_claims").alias("previous_claims"),
-        F.col("_event.claim.customer_age").alias("customer_age"),
-        F.col("_event.claim.policy_tenure_months").alias("policy_tenure_months"),
-        F.col("_event.claim.days_between_incident_and_claim").alias("days_between_incident_and_claim"),
-        F.col("_event.claim.police_report_available").alias("police_report_available"),
-        F.col("_event.claim.witness_count").alias("witness_count"),
-        F.col("_event.claim.claim_channel").alias("claim_channel"),
-        F.col("_event.claim.claim_hour").alias("claim_hour"),
+        F.coalesce(
+            F.col("_event.event_id"),
+            F.concat_ws(":", F.col("kafka_topic"), F.col("kafka_partition"), F.col("kafka_offset")),
+        ).alias("event_id"),
+        event_type.alias("event_type"),
+        event_timestamp.alias("event_timestamp"),
+        F.coalesce(F.col("_claim.claim_id"), F.col("_cdc.before.claim_id")).alias("claim_id"),
+        F.col("_claim.customer_id").alias("customer_id"),
+        F.col("_claim.policy_id").alias("policy_id"),
+        F.to_date(F.col("_claim.incident_date")).alias("incident_date"),
+        F.to_date(F.col("_claim.claim_date")).alias("claim_date"),
+        F.col("_claim.incident_type").alias("incident_type"),
+        F.col("_claim.claim_amount").alias("claim_amount"),
+        F.col("_claim.vehicle_age").alias("vehicle_age"),
+        F.col("_claim.vehicle_type").alias("vehicle_type"),
+        F.col("_claim.region").alias("region"),
+        F.col("_claim.policy_type").alias("policy_type"),
+        F.col("_claim.coverage_amount").alias("coverage_amount"),
+        F.col("_claim.previous_claims").alias("previous_claims"),
+        F.col("_claim.customer_age").alias("customer_age"),
+        F.col("_claim.policy_tenure_months").alias("policy_tenure_months"),
+        F.col("_claim.days_between_incident_and_claim").alias("days_between_incident_and_claim"),
+        F.col("_claim.police_report_available").cast("boolean").alias("police_report_available"),
+        F.col("_claim.witness_count").alias("witness_count"),
+        F.col("_claim.claim_channel").alias("claim_channel"),
+        F.col("_claim.claim_hour").alias("claim_hour"),
+        F.col("_cdc_operation").alias("cdc_operation"),
         F.col("kafka_key"), F.col("kafka_topic"), F.col("kafka_partition"),
         F.col("kafka_offset"), F.col("kafka_timestamp"),
     ]
@@ -94,11 +132,12 @@ def split_bronze_records(bronze_df):
         "customer_age", "policy_tenure_months", "days_between_incident_and_claim",
         "police_report_available", "witness_count", "claim_channel", "claim_hour",
     ]
-    checks = [
-        (F.col(name).isNotNull(), f"missing_or_invalid_{name}") for name in required
-    ]
+    is_delete = F.col("event_type") == "CLAIM_DELETED"
+    checks = [(F.col(name).isNotNull(), f"missing_or_invalid_{name}")
+              for name in required if name != "event_type"]
     checks.extend([
-        (F.col("event_type") == "CLAIM_CREATED", "unexpected_event_type"),
+        (F.col("event_type").isin("CLAIM_CREATED", "CLAIM_UPDATED", "CLAIM_DELETED"),
+         "unexpected_event_type"),
         (F.col("claim_date") >= F.col("incident_date"), "claim_before_incident"),
         (F.col("claim_amount") > 0, "non_positive_claim_amount"),
         (F.col("coverage_amount") > 0, "non_positive_coverage"),
@@ -113,9 +152,10 @@ def split_bronze_records(bronze_df):
         (F.col("witness_count") >= 0, "negative_witness_count"),
         (F.col("claim_hour").between(0, 23), "claim_hour_out_of_range"),
     ])
-    is_valid = reduce(and_, (condition for condition, _ in checks))
+    is_valid_upsert = reduce(and_, (condition for condition, _ in checks))
+    is_valid = F.when(is_delete, F.col("claim_id").isNotNull()).otherwise(is_valid_upsert)
     reasons = F.concat_ws("|", *[
-        F.when(~condition, F.lit(reason)) for condition, reason in checks
+        F.when(~condition & ~is_delete, F.lit(reason)) for condition, reason in checks
     ])
     valid = typed.where(is_valid).drop("raw_json")
     rejected = (
@@ -156,10 +196,47 @@ def main(argv: list[str] | None = None) -> int:
         bronze = spark.readStream.format("delta").load(resolve_data_path(args.bronze))
         valid, rejected = split_bronze_records(bronze)
         trigger = {"availableNow": True} if args.once else {"processingTime": args.trigger}
+
+        def merge_valid_claims(batch, batch_id: int) -> None:
+            from delta.tables import DeltaTable
+            from pyspark.sql import Window, functions as F
+            from quality.gx_silver_validation import validate_silver_microbatch
+
+            if batch.isEmpty():
+                return
+            ordering = [F.col("kafka_timestamp").desc_nulls_last(),
+                        F.col("kafka_partition").desc_nulls_last(),
+                        F.col("kafka_offset").desc_nulls_last()]
+            latest = (
+                batch.withColumn("_rank", F.row_number().over(
+                    Window.partitionBy("claim_id").orderBy(*ordering)
+                ))
+                .where(F.col("_rank") == 1)
+                .drop("_rank")
+            )
+            upserts = latest.where(F.col("event_type") != "CLAIM_DELETED")
+            deletes = latest.where(F.col("event_type") == "CLAIM_DELETED").select("claim_id")
+            if not upserts.isEmpty():
+                validate_silver_microbatch(upserts, batch_id)
+                destination = resolve_data_path(args.silver)
+                if DeltaTable.isDeltaTable(spark, destination):
+                    (DeltaTable.forPath(spark, destination).alias("target")
+                     .merge(upserts.alias("source"), "target.claim_id = source.claim_id")
+                     .whenMatchedUpdateAll()
+                     .whenNotMatchedInsertAll()
+                     .execute())
+                else:
+                    upserts.write.format("delta").mode("overwrite").save(destination)
+            if not deletes.isEmpty() and DeltaTable.isDeltaTable(spark, resolve_data_path(args.silver)):
+                (DeltaTable.forPath(spark, resolve_data_path(args.silver)).alias("target")
+                 .merge(deletes.alias("source"), "target.claim_id = source.claim_id")
+                 .whenMatchedDelete()
+                 .execute())
+
         valid_query = (
-            valid.writeStream.format("delta").outputMode("append")
+            valid.writeStream.foreachBatch(merge_valid_claims)
             .option("checkpointLocation", str((args.checkpoint / "valid").resolve()))
-            .trigger(**trigger).start(resolve_data_path(args.silver))
+            .trigger(**trigger).start()
         )
         rejected_query = (
             rejected.writeStream.format("delta").outputMode("append")

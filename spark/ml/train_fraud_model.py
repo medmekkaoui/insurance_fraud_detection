@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -34,6 +35,35 @@ def main(argv: list[str] | None = None) -> int:
         metrics_file = Path(args.metrics)
         metrics_file.parent.mkdir(parents=True, exist_ok=True)
         metrics_file.write_text(json.dumps(result, indent=2), encoding="utf-8")
+        tracking_uri = os.environ.get("MLFLOW_TRACKING_URI")
+        if tracking_uri:
+            import mlflow
+
+            mlflow.set_tracking_uri(tracking_uri)
+            mlflow.set_experiment("insurance-fraud-detection")
+            with mlflow.start_run(run_name="spark-mllib-random-forest") as run:
+                mlflow.log_params({
+                    "algorithm": "Spark MLlib RandomForestClassifier",
+                    "dataset_rows": result["dataset_rows"],
+                    "train_rows": result["train_rows"],
+                    "test_rows": result["test_rows"],
+                    "train_test_split": "80/20",
+                    "seed": 2026,
+                })
+                mlflow.log_metrics({
+                    "roc_auc": result["roc_auc"],
+                    "precision": result["precision"],
+                    "recall": result["recall"],
+                    "f1": result["f1"],
+                    "test_positive_rate": result["test_positive_rate"],
+                    "predicted_positive_rate": result["predicted_positive_rate"],
+                })
+                mlflow.set_tags({
+                    "model_path": args.model,
+                    "dataset": Path(args.dataset).name,
+                    "label": "fraud_label",
+                })
+            print(f"Mesures MLflow enregistrées (run {run.info.run_id})")
         print(f"Modèle entraîné et enregistré : {args.model}")
         print(f"Données : {result['dataset_rows']} | apprentissage : {result['train_rows']} | évaluation : {result['test_rows']}")
         print(

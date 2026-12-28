@@ -1,0 +1,44 @@
+catalog_version: 1
+project: insurance-fraud-detection
+classification: synthetic-demonstration
+data_subjects: none-real
+tables:
+  - name: bronze.claims_stream
+    format: delta
+    grain: one Kafka CDC event
+    source: Kafka topic claims-cdc.insurance.claims
+    contains_raw_payload: true
+    retention: Kafka topic configured for 30 days; Delta retention is managed manually in this local demo
+  - name: silver.claims_stream
+    format: delta
+    grain: latest accepted claim state per claim_id
+    source: Bronze CDC events validated by Spark rules and Great Expectations
+    contains_claimant_attributes: true
+    excluded_fields: [fraud_label, approved_amount]
+  - name: silver.claims_rejected
+    format: delta
+    grain: rejected Kafka CDC event
+    source: Bronze CDC events that fail the Spark rules
+    contains_raw_payload: true
+  - name: gold.claims_by_month
+    format: delta
+    grain: one incident month
+    source: Silver
+  - name: gold.claims_by_incident_type
+    format: delta
+    grain: one incident type
+    source: Silver
+  - name: gold.claims_by_region_policy
+    format: delta
+    grain: one region and policy type
+    source: Silver
+  - name: gold.claims_fraud_risk
+    format: delta
+    grain: one current claim
+    source: Silver plus Spark MLlib model
+    contains_claimant_attributes: false
+  - name: gold.fraud_risk_summary
+    format: delta
+    grain: one risk level
+    source: Gold claims_fraud_risk
+    contains_claimant_attributes: false

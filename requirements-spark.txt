@@ -1,3 +1,4 @@
 # Tested version family for Python 3.11+; Kafka/Delta JVM connectors are resolved by Delta's helper.
 pyspark==4.0.1
 delta-spark==4.0.1
+great_expectations==1.25.0

@@ -13,8 +13,12 @@
 
     [string]$BronzeCheckpoint,
 
+    [string]$SilverCheckpoint,
+
     [ValidateSet('earliest', 'latest')]
-    [string]$StartingOffsets = 'earliest'
+    [string]$StartingOffsets = 'earliest',
+
+    [string]$Topic = 'insurance-claims'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -126,7 +130,7 @@ try {
     elseif ($Step -eq 'bronze') {
         $module = 'spark.streaming.claims_stream'
         $packages += 'org.apache.spark:spark-sql-kafka-0-10_2.13:4.0.1'
-        $moduleArgs = @('--once', '--starting-offsets', $StartingOffsets)
+        $moduleArgs = @('--once', '--starting-offsets', $StartingOffsets, '--topic', $Topic)
         if ($BronzeCheckpoint) {
             $moduleArgs += @('--checkpoint', $BronzeCheckpoint)
         }
@@ -134,6 +138,9 @@ try {
     elseif ($Step -eq 'silver') {
         $module = 'spark.streaming.bronze_to_silver'
         $moduleArgs = @('--once')
+        if ($SilverCheckpoint) {
+            $moduleArgs += @('--checkpoint', $SilverCheckpoint)
+        }
     }
     elseif ($Step -eq 'train-model') {
         $module = 'spark.ml.train_fraud_model'

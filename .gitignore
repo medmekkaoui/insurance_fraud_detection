@@ -9,6 +9,7 @@ __pycache__/
 venv/
 .pytest_cache/
 .tools/
+airflow/logs/
 
 # Jupyter
 .ipynb_checkpoints/
@@ -19,6 +20,9 @@ data/bronze/*
 data/silver/*
 data/gold/*
 data/models/
+data/quality/
+data/reprocessing/
+data/checkpoints/
 !data/raw/.gitkeep
 !data/bronze/.gitkeep
 !data/silver/.gitkeep

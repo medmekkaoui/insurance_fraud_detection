@@ -1,2 +1,3 @@
 # Python 3.11/3.12 and Windows supported by the official Confluent Python client.
 confluent-kafka>=2.6,<3
+psycopg[binary]>=3.2,<4

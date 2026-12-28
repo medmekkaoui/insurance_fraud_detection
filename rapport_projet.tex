@@ -11,6 +11,7 @@
 \usepackage{booktabs}
 \usepackage{array}
 \usepackage{tabularx}
+\usepackage{longtable}
 \usepackage{xcolor}
 \usepackage{hyperref}
 \usepackage{tikz}
@@ -75,7 +76,7 @@
 
 \pagenumbering{roman}
 \chapter*{Résumé}
-Ce projet met en place un prototype de plateforme Big Data pour analyser des déclarations de sinistres automobiles et aider à prioriser leur vérification. Les événements de sinistres sont publiés dans Apache Kafka, traités par Spark Structured Streaming et organisés dans un Lakehouse Delta selon les couches Bronze, Silver et Gold. Le stockage objet Silo expose une API compatible S3 et héberge les tables Delta ainsi que le modèle Spark MLlib. Un tableau de bord Streamlit lit les tables Gold et présente des agrégats et des scores de risque.
+Ce projet met en place un prototype Kappa pour analyser des déclarations de sinistres automobiles et aider à prioriser leur vérification. Debezium capture le snapshot PostgreSQL et les changements CDC dans Kafka. Spark Structured Streaming organise les événements en tables Delta Bronze et Silver, où Great Expectations contrôle les micro-batches. Spark SQL matérialise Gold, et Spark MLlib entraîne un modèle de risque. Airflow orchestre les étapes, MLflow suit les métriques du modèle, et Streamlit présente les tables Gold.
 
 Un Random Forest est entraîné sur un jeu synthétique de 20\,000 sinistres étiquetés. Sur un jeu de test de 3\,864 lignes, l'AUC ROC mesurée est de 0,619. Avec le seuil binaire standard de 50\,\%, le modèle ne prédit aucun positif : précision, rappel et F1 sont donc nuls. Ces résultats montrent que le modèle actuel est un prototype pédagogique et ne doit pas être utilisé pour prendre une décision réelle de fraude.
 
@@ -83,7 +84,7 @@ Un Random Forest est entraîné sur un jeu synthétique de 20\,000 sinistres ét
 \noindent\textbf{Mots-clés :} Big Data, Kafka, Spark, Delta Lake, S3, Silo, MLlib, détection de fraude, Streamlit.
 
 \chapter*{Abstract}
-This project implements a Big Data prototype for analysing motor insurance claims and prioritising manual review. Claim events are published to Apache Kafka, processed with Spark Structured Streaming, and stored in a Delta Lake Bronze/Silver/Gold layout on Silo, an S3-compatible object store. A Spark MLlib Random Forest is trained on synthetic labelled claims, and a Streamlit dashboard displays Gold aggregates and risk scores.
+This project implements a local Kappa prototype for motor insurance claims. Debezium captures the initial PostgreSQL snapshot and subsequent changes into Kafka. Spark Structured Streaming builds Delta Bronze and Silver, Great Expectations validates Silver micro-batches, and Spark SQL materializes Gold. Airflow orchestrates the pipeline, MLflow tracks model metrics, and Streamlit displays the resulting aggregates and risk scores.
 
 The model was trained on 20,000 synthetic claims and evaluated on 3,864 holdout examples. Its ROC AUC is 0.619. At the default 50\% binary decision threshold, it predicts no positive cases, resulting in zero precision, recall, and F1. The model is therefore an educational prototype rather than a production fraud detector.
 
@@ -111,35 +112,41 @@ Comment construire un pipeline capable d'ingérer des sinistres, de les valider,
 \end{itemize}
 
 \section{Périmètre et statut}
-Le périmètre réalisé est un prototype local sous Windows. Kafka, Spark, Delta Lake et Silo sont utilisés pour le chemin de données décrit dans ce rapport. Le dashboard livré est une application Streamlit qui lit les tables Delta Gold. Des composants évoqués dans l'architecture initiale, comme Airflow, MLflow, Superset et Grafana, ne sont pas intégrés au flux démontré ici.
+Le dépôt contient un prototype local pour Kafka, PostgreSQL, Debezium, Spark, Delta Lake et Silo. Le dashboard Streamlit lit les tables Gold. Le DAG Airflow a été exécuté avec succès et les résultats Great Expectations et MLflow ont été observés; Grafana expose les métriques Kafka disponibles dans l'environnement local.
 
 \chapter{Architecture et technologies}
 \section{Architecture logique}
 \begin{figure}[htbp]
 \centering
 \begin{tikzpicture}[
-  box/.style={draw,rounded corners,align=center,minimum width=2.4cm,minimum height=1cm,fill=blue!5},
+  box/.style={draw,rounded corners,align=center,text width=2.65cm,minimum width=2.4cm,minimum height=1cm,fill=blue!5},
   arr/.style={-{Latex[length=2.5mm]},thick}, node distance=0.65cm and 0.55cm
 ]
-\node[box] (src) {Générateur\\CSV synthétique};
-\node[box,right=of src] (kafka) {Apache Kafka\\topic claims};
-\node[box,right=of kafka] (spark) {Spark\\Structured Streaming};
-\node[box,right=of spark] (bronze) {Bronze\\Delta};
-\node[box,below=of bronze] (silver) {Silver\\validation};
-\node[box,left=of silver] (gold) {Gold\\agrégats et scores};
-\node[box,left=of gold] (dash) {Streamlit\\dashboard};
-\node[box,below=of silver] (silo) {Silo\\API compatible S3};
-\draw[arr] (src)--(kafka);
+\node[box] (pg) {PostgreSQL\\source CDC};
+\node[box,right=0.35cm of pg] (connect) {Debezium\\Kafka Connect};
+\node[box,right=0.35cm of connect] (kafka) {Kafka\\topic CDC};
+\node[box,right=0.35cm of kafka] (spark) {Spark\\Structured Streaming};
+\node[box,right=0.35cm of spark] (bronze) {Bronze\\Delta brut};
+\node[box,below=1.25cm of bronze] (silver) {Silver\\Delta + Great Expectations};
+\node[box,left=0.35cm of silver] (gold) {Gold\\Spark SQL + MLlib};
+\node[box,left=0.35cm of gold] (dash) {Streamlit\\dashboard};
+\node[box,below=1.25cm of gold] (prom) {Prometheus + Grafana\\métriques Kafka};
+\node[box,right=0.35cm of prom] (mlflow) {MLflow\\suivi des expériences};
+\node[box,right=0.35cm of mlflow] (silo) {Silo\\stockage des tables Delta};
+\node[box,right=0.35cm of silo] (airflow) {Airflow\\orchestration};
+\draw[arr] (pg)--(connect);
+\draw[arr] (connect)--(kafka);
 \draw[arr] (kafka)--(spark);
 \draw[arr] (spark)--(bronze);
 \draw[arr] (bronze)--(silver);
 \draw[arr] (silver)--(gold);
 \draw[arr] (gold)--(dash);
-\draw[arr] (silo)--(bronze);
-\draw[arr] (silo)--(silver);
-\draw[arr] (silo)--(gold);
+\draw[arr,dashed] (airflow.north) |- (spark.south);
+\draw[arr,dashed] (gold.south) -- (mlflow.north);
+\draw[arr,dashed] (prom.north) |- (kafka.south);
+\draw[arr,dashed] (silo.north) |- (silver.south);
 \end{tikzpicture}
-\caption{Chaîne logique du prototype. Les tables Delta des couches Bronze, Silver et Gold sont stockées dans Silo.}
+\caption{Architecture Kappa du prototype. Le snapshot PostgreSQL et les changements CDC passent par le même topic Kafka. Les tables Delta sont stockées dans Silo.}
 \end{figure}
 
 \section{Technologies}
@@ -149,17 +156,26 @@ Le périmètre réalisé est un prototype local sous Windows. Kafka, Spark, Delt
 \toprule
 Composant & Rôle dans le prototype \\
 \midrule
-Apache Kafka & Transport des événements de sinistres dans le topic `insurance-claims`. \\
+Apache Kafka & Transport du snapshot CDC et des changements dans le topic des sinistres. \\
+PostgreSQL et Debezium & Source opérationnelle et capture CDC des insertions, mises à jour et suppressions. \\
 Apache Spark 4.0.1 & Ingestion en continu, validation, agrégation et entraînement MLlib. \\
 Delta Lake 4.0.1 & Tables transactionnelles en format Delta. \\
 Silo & Stockage objet S3-compatible, exposé localement sur le port 9000; console sur 9001. \\
 Hadoop S3A 3.4.1 & Connecteur Spark vers le stockage compatible S3. \\
 Streamlit et delta-rs & Interface locale qui lit les tables Gold dans Silo. \\
+Great Expectations & Expectations de qualité sur chaque micro-batch destiné à Silver. \\
+Airflow et MLflow & Configuration de l'orchestration du pipeline et suivi des expériences du modèle. \\
+Prometheus et Grafana & Collecte et visualisation des métriques de Kafka Exporter. \\
 JDK 17 & Environnement Java utilisé pour exécuter Spark sous Windows. \\
 \bottomrule
 \end{tabularx}
 \caption{Technologies principales et responsabilités.}
 \end{table}
+
+\section{Choix de l'architecture Kappa}
+Le projet retient Kappa pour le chemin des déclarations. PostgreSQL est la source opérationnelle. Debezium capture son snapshot initial et les changements du journal logique puis les publie dans un topic Kafka unique. Spark consomme ce journal pour écrire Bronze et maintenir l'état courant par identifiant en Silver. Le rejeu utilise le même topic depuis l'offset initial, un checkpoint neuf et un préfixe de tables distinct. Cette organisation évite de maintenir une deuxième implémentation des règles de transformation pour l'historique.
+
+La rétention Kafka du prototype est fixée à trente jours. Le rejeu complet consomme des ressources et produit un nouvel ensemble de tables. Le modèle est entraîné en batch sur le CSV synthétique étiqueté, car les labels ne sont pas publiés dans le topic CDC. Le job Gold matérialise les agrégats à partir de l'état Silver. Ces deux opérations sont des traitements de service et de formation autour du chemin événementiel Kappa.
 
 \section{Organisation Medallion}
 \begin{description}[leftmargin=3cm,style=nextline]
@@ -170,15 +186,15 @@ JDK 17 & Environnement Java utilisé pour exécuter Spark sous Windows. \\
 
 \chapter{Réalisation du pipeline}
 \section{Génération et ingestion}
-Un générateur déterministe produit un fichier CSV synthétique comprenant les attributs d'un sinistre et un label `fraud_label`. Le producteur Kafka transforme les lignes en événements JSON. Spark Structured Streaming consomme le topic et écrit les événements dans Bronze au format Delta. Les checkpoints des flux sont conservés localement pour permettre la reprise.
+Un générateur déterministe produit le jeu d'apprentissage synthétique avec le label `fraud_label`. Pour le chemin CDC, le script de chargement insère les déclarations dans PostgreSQL. Debezium prend le snapshot initial puis publie les changements de la table `insurance.claims` dans Kafka. Spark Structured Streaming consomme ce topic et écrit les messages avec leurs métadonnées dans Bronze au format Delta. Les checkpoints de streaming sont conservés séparément pour permettre la reprise. Le label d'entraînement reste dans le CSV et n'est pas envoyé par la source CDC.
 
 \section{Validation Silver}
-Le job Bronze vers Silver applique un schéma explicite, convertit les dates et nombres, puis vérifie notamment : présence des champs, cohérence des dates et délais, montants positifs et sous le plafond, plages d'âge et de compteurs, disponibilité du rapport et heure valide. Les lignes valides rejoignent Silver; les autres sont écrites dans `claims_rejected` avec leurs motifs.
+Le job Bronze vers Silver applique un schéma explicite, convertit les dates et nombres, puis vérifie notamment : présence des champs, cohérence des dates et délais, montants positifs et sous le plafond, plages d'âge et de compteurs, disponibilité du rapport et heure valide. Great Expectations contrôle aussi les micro-batches valides avant l'upsert Delta. Les lignes invalides sont écrites dans `claims_rejected` avec leurs motifs. Les mises à jour remplacent l'état Silver de même identifiant et les suppressions CDC retirent la déclaration.
 
 Le label synthétique `fraud_label` n'est pas transporté dans les événements Silver. Cela évite de l'utiliser par inadvertance comme variable d'entrée lors du scoring.
 
 \section{Agrégats Gold et stockage Silo}
-Le job Silver vers Gold calcule les volumes et montants par mois, par type d'incident et par couple région/formule de contrat. La migration initiale a copié six tables Delta déjà produites vers `s3a://insurance-fraud-data`. Les jobs Spark utilisent le connecteur Hadoop S3A et les checkpoints de streaming demeurent sur le poste local.
+Le job Silver vers Gold calcule les volumes et montants par mois, par type d'incident et par couple région/formule de contrat, puis les scores de risque par déclaration et par classe. Les jobs Spark utilisent le connecteur Hadoop S3A pour écrire vers `s3a://insurance-fraud-data`. Les checkpoints de streaming demeurent sur le poste local.
 
 \screenshotplaceholder{Insérer une capture de la console Silo où l'on distingue les dossiers Bronze, Silver et Gold du bucket `insurance-fraud-data`.}{Contenu du bucket Silo après la migration des tables Delta.}
 
@@ -189,6 +205,11 @@ L'application Streamlit lit les tables Gold et affiche le nombre de déclaration
 
 \screenshotplaceholder{Insérer une capture de la table des scores et des indicateurs de qualité du modèle.}{Scores de risque et mesures d'évaluation affichés dans le dashboard.}
 
+\screenshotplaceholder{Insérer une capture de Grafana montrant les métriques Kafka après démarrage du profil complet.}{Supervision technique de Kafka par Prometheus et Grafana.}
+\screenshotplaceholder{Insérer une capture du run Airflow terminé avec succès et de ses tâches principales.}{Exécution de bout en bout du DAG Airflow.}
+\screenshotplaceholder{Insérer une capture de l'expérience MLflow avec l'AUC et les métriques enregistrées.}{Suivi de l'entraînement du modèle dans MLflow.}
+\screenshotplaceholder{Insérer une capture du rapport JSON Great Expectations ou de son résumé.}{Validation de qualité du micro-batch Silver.}
+
 \chapter{Modèle de risque}
 \section{Données d'apprentissage}
 Le modèle est entraîné sur \texttt{data/raw/claims.csv}, qui contient 20\,000 exemples synthétiques générés avec un label binaire. La partition aléatoire est de 80\,\% pour l'apprentissage et 20\,\% pour le test : 16\,136 exemples d'apprentissage et 3\,864 exemples de test. La proportion de positifs dans le jeu de test est de 9,81\,\%.
@@ -196,7 +217,7 @@ Le modèle est entraîné sur \texttt{data/raw/claims.csv}, qui contient 20\,000
 \section{Variables et algorithme}
 Le classifieur est un Random Forest de Spark MLlib. Les variables explicatives incluent des informations de sinistre, l'ancienneté de la police, le nombre de sinistres antérieurs, le délai de déclaration, la présence d'un rapport de police, le nombre de témoins et des catégories telles que le type d'incident, de véhicule, de contrat, la région et le canal de déclaration. Le label `fraud_label` est utilisé comme cible, jamais comme variable explicative. `approved_amount` est également exclu.
 
-Les catégories textuelles sont encodées avec StringIndexer et OneHotEncoder, puis assemblées avec les variables numériques. Le modèle et les tables de scores sont écrits dans Silo.
+Les catégories textuelles sont encodées avec StringIndexer et OneHotEncoder, puis assemblées avec les variables numériques. Le modèle et les tables de scores sont écrits dans Silo. Lorsque `MLFLOW_TRACKING_URI` est configuré, le job enregistre les paramètres, métriques et tags de l'expérience dans MLflow.
 
 \section{Score et interprétation}
 Le modèle produit une probabilité estimée pour la classe positive. Le score affiché est cette valeur multipliée par 100. Les bandes visuelles utilisées dans le dashboard sont : faible sous 10\,\%, moyen de 10\,\% à moins de 30\,\%, élevé à partir de 30\,\%. Elles servent à organiser une revue humaine et ne sont pas des seuils métier calibrés.
@@ -232,7 +253,10 @@ L'AUC ROC de 0,6191 indique un pouvoir de classement limité sur ce jeu de test.
 \section{Lecture des résultats}
 Ces indicateurs ne démontrent pas que le modèle détecte efficacement la fraude. Le score peut être affiché comme signal expérimental et les déclarations peuvent être examinées par un analyste, mais le résultat n'a pas de valeur de décision validée.
 
-\chapter{Limites et perspectives}
+\chapter{Gouvernance, sécurité et limites}
+\section{Gouvernance et protection des données}
+Le jeu livré est synthétique et ne doit pas être interprété comme un jeu de dossiers clients réels. Le dictionnaire de données et la fiche de sécurité du dépôt décrivent les champs, les usages prévus et les limites. Avant tout remplacement par des données réelles, il faudra faire valider les finalités, les habilitations, la durée de conservation, la traçabilité des accès et les mesures de protection par les responsables compétents. Les mots de passe présents dans les fichiers d'exemple sont réservés au développement et doivent être remplacés localement. Aucun secret réel ne doit être versionné.
+
 \section{Limites}
 \begin{itemize}[leftmargin=*]
   \item Les étiquettes sont synthétiques et suivent les règles du générateur; elles ne représentent pas des enquêtes ou décisions réelles.
@@ -243,6 +267,17 @@ Ces indicateurs ne démontrent pas que le modèle détecte efficacement la fraud
   \item L'environnement local et les identifiants de développement ne constituent pas un déploiement sécurisé en production.
 \end{itemize}
 
+\section{Orchestration et observabilité}
+Le DAG Airflow contient les tâches de génération, de chargement PostgreSQL, d'enregistrement du connecteur Debezium, d'attente du topic, de traitement Bronze et Silver, d'entraînement MLlib et de construction Gold. Le profil Docker Compose démarre aussi MLflow, Kafka Exporter, Prometheus et Grafana.
+
+Lors du run manuel `manual__2026-12-27T18:04:39.590650+00:00` (version v4), toutes les tâches sont terminées avec succès en 29 min 49 s. La chaîne a produit Bronze, Silver, l'entraînement et Gold. Les mesures du modèle ont été envoyées à l'expérience MLflow `insurance-fraud-detection`. L'AUC ROC mesurée est de 0,6191; précision, rappel et F1 au seuil de 50 % sont nuls, et le taux de prédictions positives est nul.
+
+La validation Silver Great Expectations a contrôlé cinq lignes dans le micro-batch 0. Son rapport JSON indique `success: true` et les huit attentes sont réussies. `row_count` décrit le micro-batch contrôlé, pas à lui seul le nombre total de lignes dans Kafka ou Silver. Le générateur et le chargeur ont signalé 20 000 lignes créées/lues; le nombre réellement inséré doit être interprété en tenant compte de `ON CONFLICT DO NOTHING` dans PostgreSQL.
+
+Grafana présente un broker Kafka disponible et les offsets par topic. Le panneau de retard consommateur n'a pas de donnée, et les offsets restent stables en l'absence de nouveaux événements. Cela valide les métriques visibles de Kafka mais pas une mesure du retard Spark. L'interface Grafana et la chaîne Airflow sont distinctes : le succès du run Airflow ne fait pas varier les métriques de broker si aucun message Kafka nouveau n'est produit.
+
+Le rejeu Kappa est implémenté dans `scripts/replay_kappa.ps1`, avec un identifiant, un préfixe Silo et des checkpoints isolés. Il reste à exécuter et à documenter par une preuve de sortie pour valider l'exigence de rejeu.
+
 \section{Améliorations possibles}
 \begin{itemize}[leftmargin=*]
   \item obtenir des labels réels validés, avec gouvernance et protection des données ;
@@ -250,25 +285,69 @@ Ces indicateurs ne démontrent pas que le modèle détecte efficacement la fraud
   \item régler les seuils sur un jeu de validation séparé et mesurer les coûts des faux positifs et faux négatifs ;
   \item calibrer les probabilités et ajouter une validation croisée temporelle ;
   \item suivre dérive, qualité, précision et rappel avec des données réelles ;
-  \item automatiser les étapes avec Airflow et suivre les expériences dans MLflow ;
-  \item renforcer la gestion des secrets, l'observabilité et les tests de reprise des flux.
+  \item mesurer les volumes réellement insérés dans PostgreSQL puis écrits dans Kafka, Bronze et Silver ;
+  \item renforcer la gestion des secrets, l'observabilité et les contrôles de reprise des flux.
 \end{itemize}
+
+\chapter{Vérification par rapport au cahier des charges}
+Cette matrice distingue les composants présents dans le dépôt des résultats observés en exécution. Une exigence marquée partiellement satisfaite ou à confirmer ne constitue pas une validation implicite.
+
+\begin{longtable}{>{\raggedright\arraybackslash}p{3.1cm} >{\raggedright\arraybackslash}p{6.4cm} >{\raggedright\arraybackslash}p{4.1cm}}
+\caption{Matrice de conformité au cahier des charges.}\\
+\toprule
+Exigence & Éléments livrés ou observés & Évaluation actuelle \\
+\midrule
+\endfirsthead
+\toprule Exigence & Éléments livrés ou observés & Évaluation actuelle \\
+\midrule
+\endhead
+Ingestion CDC & PostgreSQL, Debezium, Kafka Connect et topic `claims-cdc.insurance.claims`; le run Airflow a réussi jusqu'à Bronze. & Satisfaite pour le run observé; le volume total effectivement inséré reste à distinguer des lignes lues. \\
+Données et faisabilité & Générateur reproductible de 20\,000 sinistres synthétiques et pile de démonstration sous Docker Compose. & Faisable localement; le jeu synthétique ne démontre pas à lui seul un volume nécessitant un traitement distribué ni une représentativité réelle. \\
+Architecture Kappa & Le snapshot et les changements utilisent le topic CDC. Un script de rejeu repart de `earliest` avec des checkpoints et un préfixe Silo isolés. & Implémentée; le rejeu complet reste à démontrer. \\
+Lakehouse Delta & Code des couches Bronze, Silver, rejets et Gold; tables Delta consultées dans Silo et dashboard alimenté par un petit lot. & Exécution complète Airflow réussie; couches Bronze, Silver et Gold produites. \\
+Qualité Great Expectations & Contrôles de schéma, unicité, dates, montants, âge et heure appelés par le job Silver. & Rapport JSON observé: 5 lignes dans un micro-batch, 8 attentes réussies. \\
+Analytics & Agrégats Spark SQL par mois, type d'incident, région et formule, visibles dans Streamlit. & Réalisé et consulté sur cinq déclarations dans l'exemple affiché. \\
+ML Spark MLlib & Random Forest, encodage catégoriel et assemblage de variables; AUC ROC 0,6191 sur 3\,864 exemples de test. & Entraînement et évaluation mesurés; performance insuffisante pour une décision réelle. \\
+Airflow et MLflow & DAG de bout en bout exécuté avec succès; mesures d'entraînement visibles dans MLflow. & Satisfait pour le run observé. \\
+Dashboard et monitoring & Streamlit restitue Gold; Grafana montre un broker et les offsets Kafka via Prometheus/Kafka Exporter. & Partiellement satisfait: le panneau de retard consommateur n'a pas de donnée. \\
+Gouvernance et RGPD & Catalogue YAML, documentation de sécurité, données synthétiques, exclusions de champs et secrets locaux ignorés par Git. & Documentation présente; conformité RGPD opérationnelle non revendiquée. \\
+Sujet et équipe & Trois auteurs et fiche de proposition/contributions présentes dans le dépôt. & Approbation du sujet par l'enseignant et contributions réelles à confirmer. \\
+Livrables finaux & Source LaTeX du rapport et plan de 12 diapositives présents. & Pagination 15--20 pages, captures réelles, export PDF et fiche de contributions à finaliser. \\
+\bottomrule
+\caption{Matrice de conformité au cahier des charges.}
+\end{longtable}
+
+\section{Points restant à valider}
+Le run Airflow observé a réussi de bout en bout et a produit les résultats Great Expectations et MLflow documentés ci-dessus. Le rejeu Kappa reste à démontrer. Le développement utilise des données synthétiques; il ne valide ni la détection de fraude réelle ni l'utilisation de données personnelles.
+
+Les exigences administratives dépendent de l'équipe et de l'enseignant : validation préalable du sujet, confirmation des contributions individuelles, ajout des captures, compilation et comptage des pages, puis démonstration en direct. Elles ne peuvent pas être déduites de la seule présence des fichiers dans Git.
+
+\chapter{Déroulement proposé de la démonstration}
+Une démonstration reproductible suit l'ordre des dépendances. Elle commence par les services Docker et la disponibilité de Kafka, PostgreSQL, Debezium et Silo. Le générateur charge PostgreSQL; Debezium publie le snapshot et le topic CDC. Spark écrit ensuite Bronze. Silver applique Great Expectations et sépare les rejets. Une fois ces deux étapes réussies, l'entraînement MLlib consigne ses mesures dans MLflow et Gold calcule les agrégats et scores. Streamlit présente le résultat métier.
+
+Airflow sert à montrer les dépendances et les journaux. MLflow sert à montrer les paramètres et mesures d'un entraînement terminé. Grafana sert à montrer les métriques techniques du broker. Ces pages ne prouvent le succès que si le run correspondant a fini et que ses résultats sont visibles. En cas d'échec Bronze, la soutenance peut montrer le journal et expliquer le conflit de checkpoint; elle ne doit pas annoncer que la chaîne Airflow a réussi.
+
+Le rejeu Kappa constitue une démonstration distincte : lancer le script avec un identifiant unique, consommer depuis `earliest`, écrire sous un nouveau préfixe de stockage, puis vérifier les tables obtenues. Il ne faut pas le superposer au run principal, car chaque traitement doit disposer de checkpoints et de destinations isolés.
 
 \chapter{Conclusion}
 Le projet a permis de réaliser un prototype de bout en bout reliant production d'événements, Kafka, Spark Structured Streaming, Delta Lake, stockage Silo, apprentissage MLlib et dashboard Streamlit. Les transformations Bronze, Silver et Gold structurent le traitement et rendent les données consultables.
+
+Le dépôt inclut une source PostgreSQL capturée par Debezium, des contrôles Great Expectations et des configurations pour Airflow, MLflow, Prometheus et Grafana. Le run observé confirme l'orchestration de bout en bout et l'enregistrement des métriques du modèle; le rejeu Kappa reste une vérification distincte.
 
 L'expérimentation ML a aussi révélé ses limites : AUC ROC de 0,6191 et aucun positif prédit à 50\,\% sur le test. Cette transparence est essentielle pour présenter correctement le travail. La suite prioritaire est d'obtenir des données étiquetées représentatives, de définir un protocole d'évaluation robuste avec les experts et de valider toute règle de triage avant un usage métier.
 
 \appendix
 \chapter{Commandes principales}
-Depuis PowerShell à la racine du projet, les étapes exécutées sont :
+Parcours de lancement proposé depuis PowerShell à la racine du projet :
 \begin{lstlisting}[language=bash]
 python -m pip install -r requirements-spark.txt
+python -m pip install -r requirements-kafka.txt
 python -m pip install -r requirements-dashboard.txt
-python -m kafka.producers.claims_producer --limit 5 --delay 0
-.\scripts\run_spark_step.ps1 -Step bronze
-.\scripts\run_spark_step.ps1 -Step silver
-.\scripts\run_spark_step.ps1 -Step migrate
+docker compose --profile full up -d
+python scripts/load_claims_postgres.py
+python scripts/register_debezium_connector.py
+.\scripts\run_spark_step.ps1 -Step bronze -Topic claims-cdc.insurance.claims -BronzeCheckpoint data/bronze/_checkpoints/claims_stream_cdc
+.\scripts\run_spark_step.ps1 -Step silver -SilverCheckpoint data/silver/_checkpoints/bronze_to_silver_cdc
 .\scripts\run_spark_step.ps1 -Step train-model
 .\scripts\run_spark_step.ps1 -Step gold
 .\scripts\run_dashboard.ps1
@@ -277,6 +356,7 @@ python -m kafka.producers.claims_producer --limit 5 --delay 0
 \chapter{Sources internes du projet}
 Les éléments techniques de ce rapport sont fondés sur le dépôt du projet, en particulier :
 \begin{itemize}[leftmargin=*]
+  \item le cahier des charges « Projet Processus Decisionnel BigData » fourni pour le module ;
   \item \texttt{README.md} ;
   \item \texttt{docs/spark\_streaming\_documentation.md} ;
   \item \texttt{docs/bronze\_to\_silver\_documentation.md} ;
